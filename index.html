@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ドット & ボックス 陣取り戦略ゲーム</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  #game-canvas { cursor: pointer; touch-action: none; }
+  .dot { fill: #1e293b; }
+  .line-h, .line-v { stroke: #cbd5e1; stroke-width: 4; stroke-linecap: round; cursor: pointer; }
+  .line-h:hover, .line-v:hover { stroke: #6366f1; }
+  .line-taken-p1 { stroke: #2563eb !important; }
+  .line-taken-p2 { stroke: #dc2626 !important; }
+  .line-ai { stroke: #dc2626 !important; }
+  .box-p1 { fill: rgba(37,99,235,0.18); }
+  .box-p2 { fill: rgba(220,38,38,0.18); }
+  .box-label { font-size: 18px; text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
+</style>
+</head>
+<body class="bg-slate-900 min-h-screen flex flex-col items-center justify-start py-6 gap-4" role="main" aria-label="ドットアンドボックスゲーム">
+
+<h1 class="text-2xl font-bold text-white">ドット & ボックス</h1>
+
+<!-- Settings -->
+<div id="settings-panel" class="flex flex-wrap gap-3 items-center justify-center">
+  <div class="flex items-center gap-2">
+    <label class="text-slate-300 text-sm font-semibold">グリッド:</label>
+    <select id="grid-size" class="bg-slate-700 text-white rounded px-2 py-1 text-sm" aria-label="グリッドサイズ選択">
+      <option value="4">4×4</option>
+      <option value="5" selected>5×5</option>
+      <option value="6">6×6</option>
+      <option value="7">7×7</option>
+      <option value="8">8×8</option>
+    </select>
+  </div>
+  <div class="flex items-center gap-2">
+    <label class="text-slate-300 text-sm font-semibold">モード:</label>
+    <select id="game-mode" class="bg-slate-700 text-white rounded px-2 py-1 text-sm" aria-label="ゲームモード選択">
+      <option value="ai">対AI</option>
+      <option value="2p">2人対戦</option>
+    </select>
+  </div>
+  <button onclick="startGame()" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-1.5 rounded text-sm" aria-label="ゲーム開始">スタート</button>
+</div>
+
+<!-- Score -->
+<div class="flex gap-6 text-center">
+  <div class="bg-blue-900 rounded-xl px-6 py-3">
+    <p id="p1-name" class="text-blue-300 text-xs font-bold mb-1">プレイヤー1</p>
+    <p id="p1-score" class="text-white text-3xl font-bold">0</p>
+  </div>
+  <div id="turn-indicator" class="flex items-center text-slate-400 text-sm font-semibold px-2">あなたの番</div>
+  <div class="bg-red-900 rounded-xl px-6 py-3">
+    <p id="p2-name" class="text-red-300 text-xs font-bold mb-1">AI</p>
+    <p id="p2-score" class="text-white text-3xl font-bold">0</p>
+  </div>
+</div>
+
+<!-- Canvas -->
+<svg id="game-canvas" role="img" aria-label="ゲーム盤"></svg>
+
+<!-- Result -->
+<div id="result-banner" class="hidden bg-yellow-400 text-gray-900 font-bold text-xl rounded-xl px-8 py-4 shadow-lg"></div>
+
+<script>
+// ---- Game state ----
+let N = 5; // grid size (dots)
+let mode = 'ai'; // 'ai' | '2p'
+let hLines = [], vLines = []; // hLines[r][c]=0|1|2, vLines[r][c]=0|1|2
+let boxes = []; // boxes[r][c]=0|1|2
+let turn = 1; // 1 or 2
+let scores = [0, 0];
+let gameOver = false;
+let aiThinking = false;
+
+const CELL = 70;
+const DOT_R = 5;
+const MARGIN = 40;
+
+const svg = document.getElementById('game-canvas');
+
+function startGame() {
+  N = parseInt(document.getElementById('grid-size').value);
+  mode = document.getElementById('game-mode').value;
+  document.getElementById('p2-name').textContent = mode === 'ai' ? 'AI' : 'プレイヤー2';
+  const rows = N - 1, cols = N - 1;
+  hLines = Array.from({length: N}, () => Array(N-1).fill(0));
+  vLines = Array.from({length: N-1}, () => Array(N).fill(0));
+  boxes = Array.from({length: rows}, () => Array(cols).fill(0));
+  scores = [0, 0];
+  turn = 1;
+  gameOver = false;
+  aiThinking = false;
+  document.getElementById('result-banner').classList.add('hidden');
+  updateScoreUI();
+  drawBoard();
+}
+
+function drawBoard() {
+  const rows = N - 1, cols = N - 1;
+  const W = MARGIN * 2 + cols * CELL;
+  const H = MARGIN * 2 + rows * CELL;
+  svg.setAttribute('width', W);
+  svg.setAttribute('height', H);
+  svg.innerHTML = '';
+
+  // Boxes
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (boxes[r][c]) {
+        const rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+        rect.setAttribute('x', MARGIN + c*CELL + 2);
+        rect.setAttribute('y', MARGIN + r*CELL + 2);
+        rect.setAttribute('width', CELL - 4);
+        rect.setAttribute('height', CELL - 4);
+        rect.setAttribute('class', boxes[r][c]===1?'box-p1':'box-p2');
+        rect.setAttribute('rx', 4);
+        svg.appendChild(rect);
+        const lbl = document.createElementNS('http://www.w3.org/2000/svg','text');
+        lbl.setAttribute('x', MARGIN + c*CELL + CELL/2);
+        lbl.setAttribute('y', MARGIN + r*CELL + CELL/2);
+        lbl.setAttribute('class', 'box-label');
+        lbl.setAttribute('fill', boxes[r][c]===1?'#2563eb':'#dc2626');
+        lbl.textContent = boxes[r][c]===1?'●':'●';
+        svg.appendChild(lbl);
+      }
+    }
+  }
+
+  // Horizontal lines
+  for (let r = 0; r < N; r++) {
+    for (let c = 0; c < N-1; c++) {
+      const line = document.createElementNS('http://www.w3.org/2000/svg','line');
+      const x1 = MARGIN + c*CELL, y1 = MARGIN + r*CELL;
+      line.setAttribute('x1', x1 + DOT_R); line.setAttribute('y1', y1);
+      line.setAttribute('x2', x1 + CELL - DOT_R); line.setAttribute('y2', y1);
+      const taken = hLines[r][c];
+      if (taken) {
+        line.setAttribute('class', 'line-h line-taken-p'+(taken));
+      } else {
+        line.setAttribute('class', 'line-h');
+        if (!gameOver && !aiThinking) {
+          line.addEventListener('click', () => playMove('h', r, c));
+          line.setAttribute('role', 'button');
+          line.setAttribute('tabindex', '0');
+          line.setAttribute('aria-label', `横線 行${r} 列${c}`);
+          line.addEventListener('keydown', e => { if(e.key==='Enter') playMove('h',r,c); });
+        }
+      }
+      svg.appendChild(line);
+    }
+  }
+
+  // Vertical lines
+  for (let r = 0; r < N-1; r++) {
+    for (let c = 0; c < N; c++) {
+      const line = document.createElementNS('http://www.w3.org/2000/svg','line');
+      const x1 = MARGIN + c*CELL, y1 = MARGIN + r*CELL;
+      line.setAttribute('x1', x1); line.setAttribute('y1', y1 + DOT_R);
+      line.setAttribute('x2', x1); line.setAttribute('y2', y1 + CELL - DOT_R);
+      const taken = vLines[r][c];
+      if (taken) {
+        line.setAttribute('class', 'line-v line-taken-p'+(taken));
+      } else {
+        line.setAttribute('class', 'line-v');
+        if (!gameOver && !aiThinking) {
+          line.addEventListener('click', () => playMove('v', r, c));
+          line.setAttribute('role', 'button');
+          line.setAttribute('tabindex', '0');
+          line.setAttribute('aria-label', `縦線 行${r} 列${c}`);
+          line.addEventListener('keydown', e => { if(e.key==='Enter') playMove('v',r,c); });
+        }
+      }
+      svg.appendChild(line);
+    }
+  }
+
+  // Dots
+  for (let r = 0; r < N; r++) {
+    for (let c = 0; c < N; c++) {
+      const circle = document.createElementNS('http://www.w3.org/2000/svg','circle');
+      circle.setAttribute('cx', MARGIN + c*CELL);
+      circle.setAttribute('cy', MARGIN + r*CELL);
+      circle.setAttribute('r', DOT_R);
+      circle.setAttribute('class', 'dot');
+      svg.appendChild(circle);
+    }
+  }
+}
+
+function playMove(dir, r, c) {
+  if (gameOver || aiThinking) return;
+  if (mode === 'ai' && turn === 2) return;
+
+  const scored = applyMove(dir, r, c, turn);
+  updateScoreUI();
+
+  if (checkGameOver()) return;
+
+  if (!scored) {
+    turn = turn === 1 ? 2 : 1;
+  }
+  updateTurnUI();
+  drawBoard();
+
+  if (mode === 'ai' && turn === 2 && !gameOver) {
+    aiThinking = true;
+    drawBoard();
+    setTimeout(() => {
+      aiMove();
+      aiThinking = false;
+      updateScoreUI();
+      if (!checkGameOver()) {
+        drawBoard();
+      }
+    }, 400);
+  }
+}
+
+function applyMove(dir, r, c, player) {
+  if (dir === 'h') hLines[r][c] = player;
+  else vLines[r][c] = player;
+  let scored = false;
+  // Check completed boxes
+  const rows = N-1, cols = N-1;
+  for (let br = 0; br < rows; br++) {
+    for (let bc = 0; bc < cols; bc++) {
+      if (!boxes[br][bc]) {
+        if (hLines[br][bc] && hLines[br+1][bc] && vLines[br][bc] && vLines[br][bc+1]) {
+          boxes[br][bc] = player;
+          scores[player-1]++;
+          scored = true;
+        }
+      }
+    }
+  }
+  return scored;
+}
+
+// AI: greedy - takes boxes if possible, else avoids giving 3-sided boxes, else random
+function aiMove() {
+  const moves = getAvailableMoves();
+  // 1. Take any box-completing move
+  for (const m of moves) {
+    if (wouldScore(m)) {
+      const scored = applyMove(m.dir, m.r, m.c, 2);
+      updateTurnUI();
+      if (scored) { aiMove(); } // chain if scored
+      return;
+    }
+  }
+  // 2. Avoid giving 3-sided boxes
+  const safe = moves.filter(m => !wouldGiveOpponent(m));
+  const pool = safe.length > 0 ? safe : moves;
+  if (pool.length === 0) return;
+  const m = pool[Math.floor(Math.random() * pool.length)];
+  applyMove(m.dir, m.r, m.c, 2);
+  turn = 1;
+  updateTurnUI();
+}
+
+function getAvailableMoves() {
+  const mv = [];
+  for (let r = 0; r < N; r++) for (let c = 0; c < N-1; c++) if (!hLines[r][c]) mv.push({dir:'h',r,c});
+  for (let r = 0; r < N-1; r++) for (let c = 0; c < N; c++) if (!vLines[r][c]) mv.push({dir:'v',r,c});
+  return mv;
+}
+
+function wouldScore(m) {
+  const hCopy = hLines.map(r=>[...r]), vCopy = vLines.map(r=>[...r]);
+  if (m.dir==='h') hCopy[m.r][m.c]=2; else vCopy[m.r][m.c]=2;
+  for (let br=0;br<N-1;br++) for (let bc=0;bc<N-1;bc++) {
+    if (!boxes[br][bc] && hCopy[br][bc] && hCopy[br+1][bc] && vCopy[br][bc] && vCopy[br][bc+1]) return true;
+  }
+  return false;
+}
+
+function countSides(br, bc, hArr, vArr) {
+  return (hArr[br][bc]?1:0)+(hArr[br+1][bc]?1:0)+(vArr[br][bc]?1:0)+(vArr[br][bc+1]?1:0);
+}
+
+function wouldGiveOpponent(m) {
+  const hCopy = hLines.map(r=>[...r]), vCopy = vLines.map(r=>[...r]);
+  if (m.dir==='h') hCopy[m.r][m.c]=1; else vCopy[m.r][m.c]=1;
+  for (let br=0;br<N-1;br++) for (let bc=0;bc<N-1;bc++) {
+    if (!boxes[br][bc] && countSides(br,bc,hCopy,vCopy)===3) return true;
+  }
+  return false;
+}
+
+function checkGameOver() {
+  const total = (N-1)*(N-1);
+  if (scores[0]+scores[1] >= total) {
+    gameOver = true;
+    drawBoard();
+    const banner = document.getElementById('result-banner');
+    if (scores[0] > scores[1]) banner.textContent = mode==='ai'?'あなたの勝ち！':'プレイヤー1の勝ち！';
+    else if (scores[1] > scores[0]) banner.textContent = mode==='ai'?'AIの勝ち！':'プレイヤー2の勝ち！';
+    else banner.textContent = '引き分け！';
+    banner.classList.remove('hidden');
+    return true;
+  }
+  return false;
+}
+
+function updateScoreUI() {
+  document.getElementById('p1-score').textContent = scores[0];
+  document.getElementById('p2-score').textContent = scores[1];
+}
+
+function updateTurnUI() {
+  const ind = document.getElementById('turn-indicator');
+  if (mode==='ai') {
+    ind.textContent = turn===1 ? 'あなたの番' : 'AI思考中...';
+    ind.className = turn===1 ? 'flex items-center text-blue-300 text-sm font-semibold px-2' : 'flex items-center text-red-300 text-sm font-semibold px-2';
+  } else {
+    ind.textContent = turn===1 ? 'P1の番' : 'P2の番';
+    ind.className = turn===1 ? 'flex items-center text-blue-300 text-sm font-semibold px-2' : 'flex items-center text-red-300 text-sm font-semibold px-2';
+  }
+}
+
+// Start
+startGame();
+</script>
+</body>
+</html>
